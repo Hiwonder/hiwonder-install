@@ -50,14 +50,24 @@ function Find-Python {
 
     $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($pyLauncher) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         $probe = & py.exe "-$Ver" -c "import sys; print(sys.executable)" 2>$null
-        if ($LASTEXITCODE -eq 0 -and $probe) { return $probe.Trim() }
+        $ec = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($ec -eq 0 -and $probe) { return ($probe | Select-Object -First 1).ToString().Trim() }
     }
 
     $uvCmd = Get-Command uv.exe -ErrorAction SilentlyContinue
     if ($uvCmd) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         $uvPy = & uv.exe python find $Ver 2>$null
-        if ($LASTEXITCODE -eq 0 -and $uvPy -and (Test-Path $uvPy.Trim())) { return $uvPy.Trim() }
+        $ec = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($ec -eq 0 -and $uvPy -and (Test-Path ($uvPy | Select-Object -First 1).ToString().Trim())) {
+            return ($uvPy | Select-Object -First 1).ToString().Trim()
+        }
     }
     return $null
 }
