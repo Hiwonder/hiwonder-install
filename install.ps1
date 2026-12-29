@@ -352,7 +352,7 @@ function Menu-RL {
         return
     }
 
-    $probe = "import importlib; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('torch','torch'),('mujoco','mujoco'),('gymnasium','gymnasium'),('sb3','stable_baselines3')]]; print(' | '.join(res))"
+    $probe = "import importlib, importlib.util; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('torch','torch'),('mujoco','mujoco'),('gymnasium','gymnasium'),('sb3','stable_baselines3')]]; print(' | '.join(res))"
     $act = Check-ExistingEnv -EnvName "强化学习 (Python 3.12)" -EnvDir $dir -ExpectedPyPrefix "3.12" -ProbePythonCode $probe
     if ($act -eq "skip") { return }
 
@@ -390,7 +390,7 @@ function Menu-DeepLearning {
     if (-not $py) { return }
     Apply-Mirror -MirrorObj $CurrentMirror
 
-    $probe = "import importlib; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('torch','torch'),('torchvision','torchvision'),('ultralytics','ultralytics'),('cv2','cv2')]]; print(' | '.join(res))"
+    $probe = "import importlib, importlib.util; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('torch','torch'),('torchvision','torchvision'),('ultralytics','ultralytics'),('cv2','cv2')]]; print(' | '.join(res))"
     $act = Check-ExistingEnv -EnvName "深度学习视觉 (Python 3.12)" -EnvDir $dir -ExpectedPyPrefix "3.12" -ProbePythonCode $probe
     if ($act -eq "skip") { return }
 
@@ -430,7 +430,7 @@ function Menu-OpenCV {
     if (-not $py) { return }
     Apply-Mirror -MirrorObj $CurrentMirror
 
-    $probe = "import importlib; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('cv2','cv2'),('numpy','numpy'),('matplotlib','matplotlib')]]; print(' | '.join(res))"
+    $probe = "import importlib, importlib.util; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('cv2','cv2'),('numpy','numpy'),('matplotlib','matplotlib')]]; print(' | '.join(res))"
     $act = Check-ExistingEnv -EnvName "OpenCV 机器视觉 (Python 3.12)" -EnvDir $dir -ExpectedPyPrefix "3.12" -ProbePythonCode $probe
     if ($act -eq "skip") { return }
 
