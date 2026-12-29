@@ -15,9 +15,10 @@ if (-not (Test-Path $EnvRoot)) {
 
 $EnvPaths = @{
     "rl"     = Join-Path $EnvRoot "rl_py312"
-    "dl"     = Join-Path $EnvRoot "dl_py311"
+    "dl"     = Join-Path $EnvRoot "dl_py312"
     "opencv" = Join-Path $EnvRoot "opencv_py312"
 }
+$LegacyDlPath = Join-Path $EnvRoot "dl_py311"
 
 $Mirrors = @{
     "1" = @{ Name = "清华大学镜像源（推荐）"; Url = "https://pypi.tuna.tsinghua.edu.cn/simple"; Host = "pypi.tuna.tsinghua.edu.cn" }
@@ -31,6 +32,16 @@ $PythonSpecs = @{
     "3.12" = @{ Full = "3.12.8";  WingetId = "Python.Python.3.12"; Folder = "Python312" }
     "3.11" = @{ Full = "3.11.9";  WingetId = "Python.Python.3.11"; Folder = "Python311" }
     "3.10" = @{ Full = "3.10.11"; WingetId = "Python.Python.3.10"; Folder = "Python310" }
+}
+
+# PS 5.1: under $ErrorActionPreference="Stop", native stderr redirected via 2>$null / 2>&1 becomes a terminating NativeCommandError.
+function Invoke-Native {
+    param([scriptblock]$Block, [switch]$MergeStderr)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($MergeStderr) { & $Block 2>&1 | ForEach-Object { "$_" } } else { & $Block 2>$null }
+    } finally { $ErrorActionPreference = $prevEap }
 }
 
 # ------------------------------------------------------------------------------
@@ -76,7 +87,7 @@ function Ensure-Python {
     param([string]$Ver = "3.12")
     $existing = Find-Python -Ver $Ver
     if ($existing) {
-        $vStr = (& $existing --version 2>$null)
+        $vStr = Invoke-Native { & $existing --version }
         Write-Host "  [已存在，跳过重复安装] $vStr -> $existing" -ForegroundColor Green
         return $existing
     }
@@ -147,7 +158,7 @@ function Check-ExistingEnv {
 
     Write-Host ""
     Write-Host "  [检测到已有环境] $EnvName" -ForegroundColor Yellow
-    $pyVer = (& $vpy -c "import sys; print(sys.version.split()[0])" 2>$null)
+    $pyVer = Invoke-Native { & $vpy -c "import sys; print(sys.version.split()[0])" }
     $pyMatch = ($pyVer -and $pyVer.StartsWith($ExpectedPyPrefix))
     if ($pyMatch) {
         Write-Host "  Python 版本 : $pyVer (符合要求 $ExpectedPyPrefix.x)" -ForegroundColor Green
@@ -155,7 +166,7 @@ function Check-ExistingEnv {
         Write-Host "  Python 版本 : $pyVer (与目标版本 $ExpectedPyPrefix.x 不一致，建议重建！)" -ForegroundColor Red
     }
 
-    $pkgReport = (& $vpy -c $ProbePythonCode 2>&1) -join "`n"
+    $pkgReport = (Invoke-Native -MergeStderr { & $vpy -c $ProbePythonCode }) -join "`n"
     Write-Host "  已装依赖检测: $pkgReport" -ForegroundColor White
     Write-Host ""
     Write-Host "  该环境已存在，请选择处理方式：" -ForegroundColor Cyan
@@ -179,7 +190,7 @@ function Check-ExistingEnv {
 function Detect-NvidiaCudaTag {
     $nv = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
     if (-not $nv) { return $null }
-    $out = (& nvidia-smi.exe 2>$null) -join "`n"
+    $out = (Invoke-Native { & nvidia-smi.exe }) -join "`n"
     if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
     if ($out -match "CUDA Version:\s*(\d+)\.(\d+)") {
         $maj = [int]$Matches[1]; $min = [int]$Matches[2]
@@ -192,6 +203,43 @@ function Detect-NvidiaCudaTag {
     return "cu124"
 }
 
+function Ensure-VCRedist {
+    $vc140 = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
+    $msvcp = Join-Path $env:SystemRoot "System32\msvcp140.dll"
+    if ((Test-Path $vc140) -and (Test-Path $msvcp)) {
+        Write-Host "  [已存在，跳过] Visual C++ 2015-2022 运行库" -ForegroundColor Green
+        return $true
+    }
+
+    Write-Host "  未检测到 Visual C++ 2015-2022 运行库（PyTorch 依赖此组件，缺失会导致 WinError 126 c10.dll），正在尝试自动安装..." -ForegroundColor Cyan
+    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($winget) {
+        try {
+            & winget.exe install -e --id Microsoft.VCRedist.2015+.x64 --accept-package-agreements --accept-source-agreements --silent
+        } catch {
+            Write-Host "  -> winget 安装异常，尝试直接下载官方安装包..." -ForegroundColor Yellow
+        }
+    }
+
+    if (-not ((Test-Path $vc140) -and (Test-Path $msvcp))) {
+        $installer = Join-Path $env:TEMP "vc_redist.x64.exe"
+        try {
+            Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile $installer -UseBasicParsing -TimeoutSec 180
+            Start-Process -FilePath $installer -ArgumentList "/install /quiet /norestart" -Wait
+        } catch {
+            Write-Host "  -> 自动下载或安装 VC++ 运行库失败：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
+    if ((Test-Path $vc140) -and (Test-Path $msvcp)) {
+        Write-Host "  [OK] Visual C++ 2015-2022 运行库就绪" -ForegroundColor Green
+        return $true
+    }
+
+    Write-Host "  [提示] 请以管理员身份手动安装 https://aka.ms/vs/17/release/vc_redist.x64.exe 后重试" -ForegroundColor Yellow
+    return $false
+}
+
 function Apply-Mirror {
     param([hashtable]$MirrorObj)
     $script:CurrentMirror = $MirrorObj
@@ -200,8 +248,9 @@ function Apply-Mirror {
     if (-not $py) { $py = Find-Python -Ver "3.10" }
 
     if ($py) {
-        $curPip = (& $py -m pip config get global.index-url 2>$null)
-        if ($curPip -and $curPip.Trim() -eq $MirrorObj.Url) {
+        $curPip = Invoke-Native { & $py -m pip config get global.index-url }
+        $curPipFirst = $curPip | Select-Object -First 1
+        if ($curPipFirst -and "$curPipFirst".Trim() -eq $MirrorObj.Url) {
             Write-Host "  [已配置，无需重复切换] 当前 pip 已是 $($MirrorObj.Name)" -ForegroundColor Green
             return
         }
@@ -209,8 +258,8 @@ function Apply-Mirror {
 
     if ($MirrorObj.Url -eq "https://pypi.org/simple") {
         if ($py) {
-            & $py -m pip config unset global.index-url 2>$null
-            & $py -m pip config unset global.trusted-host 2>$null
+            Invoke-Native { & $py -m pip config unset global.index-url } | Out-Null
+            Invoke-Native { & $py -m pip config unset global.trusted-host } | Out-Null
         }
         [Environment]::SetEnvironmentVariable("UV_DEFAULT_INDEX", $null, "User")
         Write-Host "  [OK] 已恢复 pip / uv 官方源。" -ForegroundColor Green
@@ -231,8 +280,8 @@ function Apply-Mirror {
 function Menu-Python {
     Write-Host ""
     Write-Host "---------------- [1] Python 多版本管理 ----------------" -ForegroundColor Cyan
-    Write-Host "  [1] 安装 Python 3.12（强化学习 / OpenCV / WonderDuck / MicroDuck）" -ForegroundColor Green
-    Write-Host "  [2] 安装 Python 3.11（深度学习视觉 / Isaac Sim 5.x）"
+    Write-Host "  [1] 安装 Python 3.12（强化学习 / 深度学习视觉 / OpenCV / WonderDuck / MicroDuck）" -ForegroundColor Green
+    Write-Host "  [2] 安装 Python 3.11（Isaac Sim 5.x / 老项目兼容）"
     Write-Host "  [3] 安装 Python 3.10（Isaac Sim 4.5 / 老项目兼容）"
     Write-Host "  [4] 查看本机已安装的 Python 版本"
     Write-Host "  [0] 返回主菜单"
@@ -246,7 +295,7 @@ function Menu-Python {
             foreach ($v in @("3.12", "3.11", "3.10")) {
                 $p = Find-Python -Ver $v
                 if ($p) {
-                    $vStr = (& $p --version 2>$null)
+                    $vStr = Invoke-Native { & $p --version }
                     Write-Host "  [已安装] $vStr -> $p" -ForegroundColor Green
                 } else {
                     Write-Host "  [未安装] Python $v" -ForegroundColor DarkGray
@@ -294,7 +343,7 @@ function Menu-RL {
     if ($c.Trim() -eq "4") {
         $hasUv = Get-Command uv.exe -ErrorAction SilentlyContinue
         if ($hasUv) {
-            $uvVer = (& uv.exe --version 2>$null)
+            $uvVer = Invoke-Native { & uv.exe --version }
             Write-Host "  [已存在，跳过重复安装] $uvVer" -ForegroundColor Green
             return
         }
@@ -309,6 +358,7 @@ function Menu-RL {
 
     if (-not (Test-Path $vpy)) { & $py -m venv $dir }
     & $vpy -m pip install --upgrade pip -i $CurrentMirror.Url
+    Ensure-VCRedist | Out-Null
 
     $mode = switch ($c.Trim()) { "2" { "gpu" } "3" { "cpu" } default { "auto" } }
     $cudaTag = if ($mode -eq "cpu") { $null } elseif ($mode -eq "gpu") { "cu124" } else { Detect-NvidiaCudaTag }
@@ -328,24 +378,25 @@ function Menu-DeepLearning {
     $dir = $EnvPaths["dl"]
     $vpy = Join-Path $dir "Scripts\python.exe"
     Write-Host ""
-    Write-Host "---------- [4] 深度学习视觉环境（Python 3.11） ----------" -ForegroundColor Cyan
-    Write-Host "  锁定规格 : Python 3.11 + torch==2.7.1/2.13.0 + ultralytics==8.4.182 + OpenCV"
+    Write-Host "---------- [4] 深度学习视觉环境（Python 3.12） ----------" -ForegroundColor Cyan
+    Write-Host "  锁定规格 : Python 3.12 + torch==2.7.1/2.13.0 + ultralytics==8.4.182 + OpenCV"
     Write-Host "  [1] 一键自动安装（自动识别 CUDA 11.8/12.6/12.8/13.2 或 CPU）" -ForegroundColor Green
     Write-Host "  [0] 返回主菜单"
     $c = Read-Host "请选择 [默认 1]"
     if ([string]::IsNullOrWhiteSpace($c)) { $c = "1" }
     if ($c.Trim() -ne "1") { return }
 
-    $py = Ensure-Python -Ver "3.11"
+    $py = Ensure-Python -Ver "3.12"
     if (-not $py) { return }
     Apply-Mirror -MirrorObj $CurrentMirror
 
     $probe = "import importlib; res=[]; [res.append(f'{p}='+getattr(importlib.import_module(m),'__version__','ok')) if importlib.util.find_spec(m) else res.append(f'{p}=缺失') for p,m in [('torch','torch'),('torchvision','torchvision'),('ultralytics','ultralytics'),('cv2','cv2')]]; print(' | '.join(res))"
-    $act = Check-ExistingEnv -EnvName "深度学习视觉 (Python 3.11)" -EnvDir $dir -ExpectedPyPrefix "3.11" -ProbePythonCode $probe
+    $act = Check-ExistingEnv -EnvName "深度学习视觉 (Python 3.12)" -EnvDir $dir -ExpectedPyPrefix "3.12" -ProbePythonCode $probe
     if ($act -eq "skip") { return }
 
     if (-not (Test-Path $vpy)) { & $py -m venv $dir }
     & $vpy -m pip install --upgrade pip -i $CurrentMirror.Url
+    Ensure-VCRedist | Out-Null
 
     $tag = Detect-NvidiaCudaTag
     if ($tag -eq "cu132") {
@@ -401,7 +452,7 @@ function Menu-ROS2 {
         "1" {
             $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
             if ($wsl) {
-                $list = (& wsl.exe -l -q 2>$null) -join "`n"
+                $list = (Invoke-Native { & wsl.exe -l -q }) -join "`n"
                 if ($list -match "Ubuntu-22\.04") {
                     Write-Host "  [已存在，跳过重复安装] 本机 WSL2 已安装 Ubuntu-22.04。" -ForegroundColor Green
                     return
@@ -434,14 +485,14 @@ function Menu-CheckAll {
 
     $checks = @(
         @{ Key = "rl";     Name = "强化学习 (Python 3.12)"; Code = "import sys, torch, mujoco, gymnasium; print('OK | Py', sys.version.split()[0], '| torch', torch.__version__, '| CUDA', torch.cuda.is_available(), '| mujoco', mujoco.__version__)" },
-        @{ Key = "dl";     Name = "深度学习 (Python 3.11)"; Code = "import sys, torch, ultralytics, cv2; print('OK | Py', sys.version.split()[0], '| torch', torch.__version__, '| CUDA', torch.cuda.is_available(), '| yolo', ultralytics.__version__, '| cv2', cv2.__version__)" },
+        @{ Key = "dl";     Name = "深度学习 (Python 3.12)"; Code = "import sys, torch, ultralytics, cv2; print('OK | Py', sys.version.split()[0], '| torch', torch.__version__, '| CUDA', torch.cuda.is_available(), '| yolo', ultralytics.__version__, '| cv2', cv2.__version__)" },
         @{ Key = "opencv"; Name = "OpenCV   (Python 3.12)"; Code = "import sys, cv2, numpy; print('OK | Py', sys.version.split()[0], '| cv2', cv2.__version__, '| numpy', numpy.__version__)" }
     )
     foreach ($item in $checks) {
         $vpy = Join-Path $EnvPaths[$item.Key] "Scripts\python.exe"
         if (Test-Path $vpy) {
-            $res = & $vpy -c $item.Code 2>&1
-            Write-Host "  [$($item.Name)] $res" -ForegroundColor Green
+            $res = Invoke-Native -MergeStderr { & $vpy -c $item.Code }
+            Write-Host "  [$($item.Name)] $($res -join ' ')" -ForegroundColor Green
         } else {
             Write-Host "  [$($item.Name)] 未安装" -ForegroundColor DarkGray
         }
@@ -459,7 +510,10 @@ function Menu-Clean {
     $c = Read-Host "请选择"
     switch ($c.Trim()) {
         "1" { if (Test-Path $EnvPaths['rl'])     { Remove-Item -Recurse -Force $EnvPaths['rl'];     Write-Host "  [OK] 已删除强化学习环境" -ForegroundColor Green } }
-        "2" { if (Test-Path $EnvPaths['dl'])     { Remove-Item -Recurse -Force $EnvPaths['dl'];     Write-Host "  [OK] 已删除深度学习环境" -ForegroundColor Green } }
+        "2" {
+            if (Test-Path $EnvPaths['dl']) { Remove-Item -Recurse -Force $EnvPaths['dl']; Write-Host "  [OK] 已删除深度学习环境" -ForegroundColor Green }
+            if (Test-Path $LegacyDlPath)   { Remove-Item -Recurse -Force $LegacyDlPath;   Write-Host "  [OK] 已删除旧版 dl_py311 环境" -ForegroundColor Green }
+        }
         "3" { if (Test-Path $EnvPaths['opencv']) { Remove-Item -Recurse -Force $EnvPaths['opencv']; Write-Host "  [OK] 已删除 OpenCV 环境" -ForegroundColor Green } }
         "4" {
             $py = Find-Python -Ver "3.12"; if (-not $py) { $py = Find-Python -Ver "3.11" }
@@ -481,7 +535,7 @@ while ($true) {
     Write-Host "  [1] Python 多版本管理（3.12 / 3.11 / 3.10）"
     Write-Host "  [2] 一键切换国内镜像源（清华 / 阿里 / 中科大 / 官方源）"
     Write-Host "  [3] 强化学习与 MuJoCo 环境（Python 3.12 · 自动识别 GPU/CPU）" -ForegroundColor Green
-    Write-Host "  [4] 深度学习视觉环境      （Python 3.11 · YOLO26）"
+    Write-Host "  [4] 深度学习视觉环境      （Python 3.12 · YOLO26）"
     Write-Host "  [5] OpenCV 机器视觉环境   （Python 3.12）"
     Write-Host "  [6] ROS 2 Humble 开发环境 （WSL2 Ubuntu 22.04）"
     Write-Host "  [7] 已安装环境版本自检"
